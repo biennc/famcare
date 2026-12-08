@@ -31,27 +31,6 @@ begin
 end;
 $$;
 
--- ---------------------------------------------------------------------------
--- Hàm kiểm tra quyền: user hiện tại có thuộc gia đình này không?
--- Dùng chung cho mọi policy RLS bên dưới. Một user được xem là thành viên
--- khi họ là người tạo gia đình, hoặc có dòng trong family_members.
--- ---------------------------------------------------------------------------
-create or replace function public.is_family_member(p_family_id uuid)
-returns boolean
-language sql
-stable
-security definer
-set search_path = public
-as $$
-  select exists (
-    select 1 from public.families f
-    where f.id = p_family_id and f.created_by = auth.uid()
-  ) or exists (
-    select 1 from public.family_members m
-    where m.family_id = p_family_id and m.user_id = auth.uid()
-  );
-$$;
-
 -- ============================================================================
 -- 1. families: Hồ sơ gia đình
 --    Một gia đình = một nhóm người cùng chia sẻ hồ sơ sức khỏe.
@@ -196,6 +175,28 @@ create index if not exists reminders_due_idx on public.reminders (remind_at) whe
 create trigger reminders_set_updated_at
   before update on public.reminders
   for each row execute function public.set_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- Hàm kiểm tra quyền: user hiện tại có thuộc gia đình này không?
+-- Dùng chung cho mọi policy RLS bên dưới. Một user được xem là thành viên
+-- khi họ là người tạo gia đình, hoặc có dòng trong family_members.
+-- ---------------------------------------------------------------------------
+create or replace function public.is_family_member(p_family_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.families f
+    where f.id = p_family_id and f.created_by = auth.uid()
+  ) or exists (
+    select 1 from public.family_members m
+    where m.family_id = p_family_id and m.user_id = auth.uid()
+  );
+$$;
+
 
 -- ============================================================================
 -- ROW LEVEL SECURITY (RLS)
