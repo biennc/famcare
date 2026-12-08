@@ -1,0 +1,5 @@
+# FamCare Flutter starter — chỉ phần bổ sung cho tuần 1.
+# Khi copy đè lên project do `flutter create` sinh ra, giữ lại
+# .gitignore gốc của Flutter và thêm 2 dòng dưới nếu chưa có.
+.env
+*.env
