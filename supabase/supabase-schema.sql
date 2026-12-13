@@ -214,7 +214,7 @@ alter table public.reminders enable row level security;
 
 -- families: chỉ người tạo hoặc thành viên mới đọc/sửa; chỉ người tạo mới xóa.
 create policy "families_select" on public.families
-  for select using (public.is_family_member(id));
+  for select using (created_by = auth.uid() or public.is_family_member(id));
 create policy "families_insert" on public.families
   for insert with check (created_by = auth.uid());
 create policy "families_update" on public.families
