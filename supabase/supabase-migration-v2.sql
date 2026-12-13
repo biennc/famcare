@@ -281,6 +281,136 @@ alter table public.families
 comment on column public.families.plan is
   'Gói của gia đình: free hoặc premium (freemium 49.000đ/tháng là mức giá test). Chưa gắn thanh toán ở MVP.';
 
+
+-- ============================================================================
+-- (d) Vá bảo mật phân quyền (duyệt 13/12/2026, xem migration-v2-security-review.md)
+-- Chưa chạy thử trên Postgres/Supabase thật — chạy trên project test trước.
+-- ============================================================================
+
+-- (d1) Thu hồi quyền khi xóa mềm: định nghĩa lại 3 hàm sau khi
+-- deleted_at đã tồn tại (mục c1). Viewer vẫn đọc được như cũ.
+create or replace function public.is_family_member(p_family_id uuid)
+returns boolean language sql stable security definer
+set search_path = public as $$
+  select exists (
+    select 1 from public.families f
+    where f.id = p_family_id and f.created_by = auth.uid()
+      and f.deleted_at is null
+  ) or exists (
+    select 1 from public.family_members m
+    join public.families f on f.id = m.family_id
+    where m.family_id = p_family_id and m.user_id = auth.uid()
+      and m.deleted_at is null and f.deleted_at is null
+  );
+$$;
+
+create or replace function public.is_family_writer(p_family_id uuid)
+returns boolean language sql stable security definer
+set search_path = public as $$
+  select exists (
+    select 1 from public.families f
+    where f.id = p_family_id and f.created_by = auth.uid()
+      and f.deleted_at is null
+  ) or exists (
+    select 1 from public.family_members m
+    join public.families f on f.id = m.family_id
+    where m.family_id = p_family_id and m.user_id = auth.uid()
+      and m.role in ('owner', 'member')
+      and m.deleted_at is null and f.deleted_at is null
+  );
+$$;
+
+create or replace function public.is_family_owner(p_family_id uuid)
+returns boolean language sql stable security definer
+set search_path = public as $$
+  select exists (
+    select 1 from public.families f
+    where f.id = p_family_id and f.created_by = auth.uid()
+      and f.deleted_at is null
+  ) or exists (
+    select 1 from public.family_members m
+    join public.families f on f.id = m.family_id
+    where m.family_id = p_family_id and m.user_id = auth.uid()
+      and m.role = 'owner'
+      and m.deleted_at is null and f.deleted_at is null
+  );
+$$;
+
+-- (d2) Chặn tạo owner / đổi user_id / xóa owner bởi người không phải owner.
+create or replace function public.guard_family_member_insert()
+returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+  if auth.uid() is not null
+     and new.role <> 'member'
+     and not public.is_family_owner(new.family_id) then
+    raise exception 'Chỉ owner mới được thêm thành viên với vai trò owner/viewer';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists family_members_guard_insert on public.family_members;
+create trigger family_members_guard_insert
+  before insert on public.family_members
+  for each row execute function public.guard_family_member_insert();
+
+-- Mở rộng trigger update sẵn có: chặn cả đổi user_id/family_id.
+create or replace function public.guard_family_member_role()
+returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+  if auth.uid() is not null
+     and not public.is_family_owner(old.family_id)
+     and (new.role is distinct from old.role
+          or new.user_id is distinct from old.user_id
+          or new.family_id is distinct from old.family_id) then
+    raise exception 'Chỉ owner mới được thay đổi vai trò/tài khoản thành viên';
+  end if;
+  return new;
+end;
+$$;
+
+create or replace function public.guard_family_member_delete()
+returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+  if auth.uid() is not null
+     and old.role = 'owner'
+     and not public.is_family_owner(old.family_id) then
+    raise exception 'Chỉ owner mới được xóa owner';
+  end if;
+  return old;
+end;
+$$;
+drop trigger if exists family_members_guard_delete on public.family_members;
+create trigger family_members_guard_delete
+  before delete on public.family_members
+  for each row execute function public.guard_family_member_delete();
+
+-- (d3) Gói premium chỉ đổi qua service role / SQL Editor (auth.uid() null),
+-- không qua app. Tạo gia đình mới luôn bắt đầu ở free.
+create or replace function public.guard_family_plan()
+returns trigger language plpgsql security definer
+set search_path = public as $$
+begin
+  if auth.uid() is not null then
+    if tg_op = 'INSERT' and (new.plan <> 'free'
+        or new.plan_expires_at is not null) then
+      raise exception 'Gia đình mới phải bắt đầu ở gói free';
+    end if;
+    if tg_op = 'UPDATE' and (new.plan is distinct from old.plan
+        or new.plan_expires_at is distinct from old.plan_expires_at) then
+      raise exception 'Gói premium chỉ được cập nhật qua hệ thống thanh toán';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists families_guard_plan on public.families;
+create trigger families_guard_plan
+  before insert or update on public.families
+  for each row execute function public.guard_family_plan();
+
 commit;
 
 -- ============================================================================
